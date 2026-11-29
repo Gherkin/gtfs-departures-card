@@ -10,7 +10,7 @@
  * License: MIT
  */
 
-const GTFS_BUS_CARDS_VERSION = "0.2.0";
+const GTFS_BUS_CARDS_VERSION = "0.3.0";
 
 /* ------------------------------------------------------------------ */
 /* Pure data helpers (no DOM). Tested by test/test.js.                 */
@@ -192,6 +192,73 @@ function gtfsFitView(points, widthPx, heightPx, minZoom, maxZoom, paddingPx = 40
   }
   zoom = Math.max(minZoom, Math.min(maxZoom, zoom));
   return { center, zoom };
+}
+
+/**
+ * Built-in map card configuration for the vehicle map.
+ *
+ * Uses only documented map card options: entities with `focus` decide the
+ * fit, `default_zoom` caps how far the fit zooms in, `fit_zones` lets the
+ * home zone count, `auto_fit` follows moving vehicles.
+ *
+ * The map card has no minimum zoom. If framing home together with the bus
+ * would need a zoom below minZoom, home is left out of the focus and the
+ * bus is shown on its own at minZoom.
+ *
+ * p: { vehicles, positions: {entity: [lat, lon]}, nextVehicle, home: [lat, lon] | null,
+ *      homeEntity, extra, fit, minZoom, maxZoom, widthPx, heightPx }
+ */
+function gtfsMapPlan(p) {
+  const vehicles = p.vehicles || [];
+  const extra = p.extra || [];
+  const homeShown = Boolean(p.homeEntity);
+  if (p.fit === "none") {
+    return {
+      mode: "none",
+      entities: [
+        ...vehicles.map((e) => ({ entity: e })),
+        ...(homeShown ? [{ entity: "zone.home", focus: false }] : []),
+        ...extra.map((e) => ({ entity: e, focus: false })),
+      ],
+      auto_fit: false, fit_zones: false, default_zoom: p.maxZoom,
+    };
+  }
+  const focusBuses = p.fit === "all" ? vehicles
+    : [p.nextVehicle && vehicles.includes(p.nextVehicle) ? p.nextVehicle : vehicles[0]].filter(Boolean);
+
+  let homeFocus = homeShown && Array.isArray(p.home) && focusBuses.length > 0;
+  let mode = homeFocus ? "home+bus" : "bus";
+  if (homeFocus) {
+    const pts = [...focusBuses.map((e) => p.positions[e]).filter(Boolean), p.home];
+    const view = gtfsFitView(pts, p.widthPx, p.heightPx, -Infinity, Infinity);
+    if (view && view.zoom < p.minZoom) {
+      homeFocus = false;
+      mode = "bus (home too far)";
+    }
+  }
+  const defaultZoom = mode === "bus (home too far)" && focusBuses.length === 1 ? p.minZoom : p.maxZoom;
+  return {
+    mode,
+    entities: [
+      ...vehicles.map((e) => ({ entity: e, focus: focusBuses.includes(e) })),
+      ...(homeShown ? [{ entity: "zone.home", focus: homeFocus }] : []),
+      ...extra.map((e) => ({ entity: e, focus: false })),
+    ],
+    auto_fit: true,
+    fit_zones: homeFocus,
+    default_zoom: defaultZoom,
+  };
+}
+
+/** Height for a given width from a map card aspect_ratio ("16:9", "56%", "1.78"). */
+function gtfsAspectHeight(widthPx, aspect) {
+  const s = String(aspect ?? "16:9").trim();
+  let m = s.match(/^(\d+(?:\.\d+)?)\s*[:x]\s*(\d+(?:\.\d+)?)$/);
+  if (m) return (widthPx * Number(m[2])) / Number(m[1]);
+  m = s.match(/^(\d+(?:\.\d+)?)%$/);
+  if (m) return (widthPx * Number(m[1])) / 100;
+  const n = Number(s);
+  return Number.isFinite(n) && n > 0 ? widthPx / n : (widthPx * 9) / 16;
 }
 
 function gtfsMinutesUntil(ms, nowMs) {
@@ -443,77 +510,9 @@ if (typeof customElements !== "undefined" && typeof HTMLElement !== "undefined")
         throw new Error("min_zoom must be <= max_zoom");
       }
       if (!this.shadowRoot) this.attachShadow({ mode: "open" });
-      this._entityKey = null;
+      this._planKey = null;
       this._mapCard = null;
-      this._fitKey = null;
       this._update();
-    }
-
-    disconnectedCallback() {
-      clearTimeout(this._fitTimer);
-      clearTimeout(this._refitTimer);
-    }
-
-    /** Points to frame: home plus the next bus (fit: next) or all buses (fit: all). */
-    _fitPoints(vehicles) {
-      const hass = this._hass;
-      const cfg = this._config;
-      const pos = (e) => {
-        const at = hass.states[e]?.attributes;
-        return at ? [Number(at.latitude), Number(at.longitude)] : null;
-      };
-      let buses = [];
-      if (cfg.fit === "all") {
-        buses = vehicles;
-      } else if (cfg.fit === "next") {
-        const next = gtfsNextVehicle(hass.states, hass.states[cfg.entity]?.attributes, Date.now(),
-          { staleAfterSeconds: cfg.stale_after });
-        buses = next ? [next] : vehicles.slice(0, 1);
-      }
-      const points = buses.map(pos);
-      if (cfg.show_home && Number.isFinite(hass.config?.latitude)) {
-        points.push([hass.config.latitude, hass.config.longitude]);
-      }
-      return points.filter(Boolean);
-    }
-
-    /**
-     * Set center/zoom on the built-in map card's Leaflet map. This reaches into
-     * Home Assistant internals (hui-map-card > ha-map.leafletMap); if they are
-     * not found, the built-in fit (capped at max_zoom) stays in place.
-     */
-    _applyFit(vehicles, attempt = 0) {
-      clearTimeout(this._fitTimer);
-      if (this._config.fit === "none" || !this._mapCard) return;
-      const haMap = this._mapCard.shadowRoot?.querySelector("ha-map");
-      const leaflet = haMap?.leafletMap;
-      if (!leaflet || typeof leaflet.setView !== "function") {
-        if (attempt < 50) this._fitTimer = setTimeout(() => this._applyFit(vehicles, attempt + 1), 100);
-        return;
-      }
-      const points = this._fitPoints(vehicles);
-      const size = typeof leaflet.getSize === "function" ? leaflet.getSize() : null;
-      const width = size?.x || haMap.clientWidth;
-      const height = size?.y || haMap.clientHeight;
-      if (!width || !height) {
-        if (attempt < 50) this._fitTimer = setTimeout(() => this._applyFit(vehicles, attempt + 1), 100);
-        return;
-      }
-      const key = JSON.stringify([points, width, height]);
-      if (key === this._fitKey) return; // unchanged: don't fight the user's panning
-      const view = gtfsFitView(points, width, height, this._config.min_zoom, this._config.max_zoom);
-      if (!view) return;
-      leaflet.setView(view.center, view.zoom, { animate: false });
-      this._fitKey = key;
-      // ha-map runs its own initial fit once after loading; apply ours again
-      // after it. Separate timer so regular state updates can't cancel it.
-      if (!this._refitDone) {
-        this._refitDone = true;
-        this._refitTimer = setTimeout(() => {
-          this._fitKey = null;
-          this._applyFit(this._vehicleEntities(), 50);
-        }, 600);
-      }
     }
 
     set hass(hass) {
@@ -540,12 +539,40 @@ if (typeof customElements !== "undefined" && typeof HTMLElement !== "undefined")
         return cfg.vehicles.filter((e) => {
           const s = hass.states[e];
           return s && s.state !== "unavailable"
+            && s.attributes?.latitude !== null && s.attributes?.longitude !== null
             && Number.isFinite(Number(s.attributes?.latitude))
-            && s.attributes?.latitude !== null;
+            && Number.isFinite(Number(s.attributes?.longitude));
         });
       }
       const trips = hass.states[cfg.entity]?.attributes?.next_departures_trips;
       return gtfsFindVehicleEntities(hass.states, trips);
+    }
+
+    _plan(vehicles) {
+      const hass = this._hass;
+      const cfg = this._config;
+      const positions = {};
+      for (const e of vehicles) {
+        const at = hass.states[e].attributes;
+        positions[e] = [Number(at.latitude), Number(at.longitude)];
+      }
+      const lat = Number(hass.config?.latitude);
+      const lon = Number(hass.config?.longitude);
+      const width = this.getBoundingClientRect().width || this.clientWidth || 500;
+      return gtfsMapPlan({
+        vehicles,
+        positions,
+        nextVehicle: gtfsNextVehicle(hass.states, hass.states[cfg.entity]?.attributes, Date.now(),
+          { staleAfterSeconds: cfg.stale_after }),
+        home: Number.isFinite(lat) && Number.isFinite(lon) ? [lat, lon] : null,
+        homeEntity: cfg.show_home && Boolean(hass.states["zone.home"]),
+        extra: Array.isArray(cfg.extra_entities) ? cfg.extra_entities : [],
+        fit: cfg.fit,
+        minZoom: cfg.min_zoom,
+        maxZoom: cfg.max_zoom,
+        widthPx: width,
+        heightPx: gtfsAspectHeight(width, cfg.aspect_ratio),
+      });
     }
 
     async _update() {
@@ -555,23 +582,15 @@ if (typeof customElements !== "undefined" && typeof HTMLElement !== "undefined")
 
       if (!this._hass.states[cfg.entity]) {
         this._mapCard = null;
-        this._entityKey = null;
+        this._planKey = null;
         this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px;color:var(--error-color)">${gtfsEsc(t.entity_missing)}: ${gtfsEsc(cfg.entity)}</div></ha-card>`;
         return;
       }
 
       const vehicles = this._vehicleEntities();
-      const extra = Array.isArray(cfg.extra_entities) ? cfg.extra_entities : [];
-      const home = cfg.show_home && this._hass.states["zone.home"] && !extra.includes("zone.home")
-        ? ["zone.home"] : [];
-      const entities = [...vehicles, ...home, ...extra];
-      const key = vehicles.length ? entities.join("|") : "";
-
       if (vehicles.length === 0) {
-        if (this._entityKey !== "") {
-          clearTimeout(this._fitTimer);
-          this._fitKey = null;
-          this._entityKey = "";
+        if (this._planKey !== "") {
+          this._planKey = "";
           this._mapCard = null;
           const title = cfg.title ? `<h1 style="margin:0;padding:12px 16px 0;font-size:1.2em;font-weight:500">${gtfsEsc(cfg.title)}</h1>` : "";
           this.shadowRoot.innerHTML = `<ha-card>${title}<div style="padding:16px;color:var(--secondary-text-color)">${gtfsEsc(t.no_vehicles)}</div></ha-card>`;
@@ -579,36 +598,34 @@ if (typeof customElements !== "undefined" && typeof HTMLElement !== "undefined")
         return;
       }
 
-      if (key !== this._entityKey) {
-        this._entityKey = key;
+      // The built-in card is rebuilt only when the plan changes (which buses,
+      // which ones are in focus, zoom cap), not when positions move: auto_fit
+      // follows those.
+      const plan = this._plan(vehicles);
+      const key = JSON.stringify(plan);
+      if (key !== this._planKey) {
+        this._planKey = key;
         const helpers = await window.loadCardHelpers();
-        if (this._entityKey !== key) return; // superseded while awaiting
+        if (this._planKey !== key) return; // superseded while awaiting
         const mapConfig = {
           type: "map",
-          entities,
-          // Our own fit sets the view; the built-in initial fit (all entities,
-          // capped at max_zoom) is the fallback if that is unavailable.
-          auto_fit: false,
-          fit_zones: false,
+          entities: plan.entities,
+          auto_fit: plan.auto_fit,
+          fit_zones: plan.fit_zones,
+          default_zoom: plan.default_zoom,
           aspect_ratio: cfg.aspect_ratio,
-          default_zoom: cfg.max_zoom,
         };
         if (cfg.title) mapConfig.title = cfg.title;
         if (cfg.theme_mode) mapConfig.theme_mode = cfg.theme_mode;
         const card = helpers.createCardElement(mapConfig);
         card.hass = this._hass;
         this._mapCard = card;
-        this._fitKey = null;
-        this._refitDone = false;
         this.shadowRoot.replaceChildren(card);
-        this._applyFit(vehicles);
+        if (cfg.debug) console.info("gtfs-vehicle-map-card plan", plan);
         return;
       }
 
-      if (this._mapCard) {
-        this._mapCard.hass = this._hass;
-        this._applyFit(vehicles);
-      }
+      if (this._mapCard) this._mapCard.hass = this._hass;
     }
   }
 

@@ -63,10 +63,11 @@ entity: sensor.hall_gtfs_work_bus_route_work_bus_route
 | `title` | none | Card title |
 | `aspect_ratio` | `16:9` | Passed to the built-in map card |
 | `theme_mode` | HA default | `auto`, `light` or `dark` |
+| `debug` | `false` | Log the map plan (which entities are in focus, zoom cap) to the browser console |
 
-All matching buses are shown; `fit` only decides the framing. The view is re-fitted when the framed positions change, not on every update, so you can pan and zoom between bus updates.
+All matching buses are shown; `fit` only decides the framing. It uses the built-in map card's documented options only: the framed entities get `focus: true`, the rest `focus: false`, `default_zoom` is set to `max_zoom` (the fit never zooms in further), `fit_zones` lets the home zone count, and `auto_fit` follows the moving bus (so the view re-centers on each position update).
 
-Setting the exact view uses the Leaflet map inside Home Assistant's built-in map card (an internal detail). If a future Home Assistant version changes that, the card falls back to the built-in fit of all its entities, capped at `max_zoom`.
+The built-in map card has no minimum zoom. The card therefore checks beforehand whether home and the bus fit at `min_zoom` or closer; if not, home is left out of the focus and the bus is shown on its own at `min_zoom`.
 
 The map pins are labelled by the built-in map card with the initials of each entity's name, so names like "Linje 6 A" give `L6A`.
 

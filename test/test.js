@@ -179,6 +179,58 @@ test("fit view: clamps to min/max zoom and handles a single point", () => {
   assert.equal(gtfsFitView([[NaN, 1]], 600, 340, 11, 16), null);
 });
 
+const STOP = [59.859825, 17.6468];
+const BUS = [59.85073, 17.59783];
+const PLAN = {
+  vehicles: ["sensor.buss_6_1", "sensor.buss_6_2"],
+  positions: { "sensor.buss_6_1": BUS, "sensor.buss_6_2": [59.84, 17.62] },
+  nextVehicle: "sensor.buss_6_1",
+  home: STOP, homeEntity: true, extra: [],
+  fit: "next", minZoom: 11, maxZoom: 16, widthPx: 600, heightPx: 340,
+};
+const focusOf = (plan) => Object.fromEntries(plan.entities.map((e) => [e.entity, e.focus]));
+
+test("map plan: home + next bus in focus, other buses shown but not in focus", () => {
+  const plan = gtfsMapPlan(PLAN);
+  assert.equal(plan.mode, "home+bus");
+  assert.deepEqual(focusOf(plan),
+    { "sensor.buss_6_1": true, "sensor.buss_6_2": false, "zone.home": true });
+  assert.equal(plan.fit_zones, true);
+  assert.equal(plan.auto_fit, true);
+  assert.equal(plan.default_zoom, 16); // caps the fit at max_zoom
+});
+
+test("map plan: home too far for min_zoom -> bus alone at min_zoom", () => {
+  const plan = gtfsMapPlan({ ...PLAN, home: [59.0, 14.0] }); // ~200 km away
+  assert.equal(plan.mode, "bus (home too far)");
+  assert.equal(focusOf(plan)["zone.home"], false);
+  assert.equal(focusOf(plan)["sensor.buss_6_1"], true);
+  assert.equal(plan.fit_zones, false);
+  assert.equal(plan.default_zoom, 11);
+});
+
+test("map plan: fit all, no home, none, and a missing next vehicle", () => {
+  const all = gtfsMapPlan({ ...PLAN, fit: "all" });
+  assert.deepEqual(focusOf(all), { "sensor.buss_6_1": true, "sensor.buss_6_2": true, "zone.home": true });
+  const noHome = gtfsMapPlan({ ...PLAN, homeEntity: false });
+  assert.equal(noHome.mode, "bus");
+  assert.ok(!noHome.entities.some((e) => e.entity === "zone.home"));
+  assert.equal(noHome.default_zoom, 16);
+  const none = gtfsMapPlan({ ...PLAN, fit: "none" });
+  assert.equal(none.auto_fit, false);
+  const fallback = gtfsMapPlan({ ...PLAN, nextVehicle: null });
+  assert.equal(focusOf(fallback)["sensor.buss_6_1"], true);
+  const extra = gtfsMapPlan({ ...PLAN, extra: ["zone.work"] });
+  assert.equal(focusOf(extra)["zone.work"], false);
+});
+
+test("aspect ratio to height", () => {
+  assert.equal(gtfsAspectHeight(1600, "16:9"), 900);
+  assert.equal(gtfsAspectHeight(1000, "50%"), 500);
+  assert.equal(gtfsAspectHeight(1000, "2"), 500);
+  assert.equal(gtfsAspectHeight(1600, "nonsense"), 900);
+});
+
 test("escapes HTML in names from the feed", () => {
   assert.equal(gtfsEsc(`<img src=x onerror="a()">&'`), "&lt;img src=x onerror=&quot;a()&quot;&gt;&amp;&#39;");
 });

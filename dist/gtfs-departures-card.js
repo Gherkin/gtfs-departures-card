@@ -10,7 +10,7 @@
  * License: MIT
  */
 
-const GTFS_BUS_CARDS_VERSION = "0.1.0";
+const GTFS_BUS_CARDS_VERSION = "0.1.1";
 
 /* ------------------------------------------------------------------ */
 /* Pure data helpers (no DOM). Tested by test/test.js.                 */
@@ -105,17 +105,33 @@ function gtfsBuildDepartures(attrs, nowMs, opts = {}) {
     .slice(0, maxRows);
 }
 
+/**
+ * Index of the trip in tripIds that a vehicle's trip_id refers to, or -1.
+ *
+ * Home Assistant templates turn numeric-looking strings into numbers, so a
+ * template sensor's trip_id "33010100242766337" arrives in the browser as a
+ * JavaScript number, rounded to 33010100242766336 (beyond 2^53). Numbers are
+ * therefore compared after the same rounding; strings are compared exactly.
+ */
+function gtfsTripIndex(tripIds, tripId) {
+  if (tripId === undefined || tripId === null || !Array.isArray(tripIds)) return -1;
+  if (typeof tripId === "number") {
+    return tripIds.findIndex((t) => Number(t) === tripId);
+  }
+  const s = String(tripId);
+  return tripIds.findIndex((t) => String(t) === s);
+}
+
 /** Entities with a position whose trip_id is one of the given trips. */
 function gtfsFindVehicleEntities(states, tripIds) {
-  const wanted = new Set((tripIds || []).map(String));
   const found = [];
   for (const [entityId, st] of Object.entries(states || {})) {
     const at = st && st.attributes;
     if (!at || at.trip_id === undefined || at.trip_id === null) continue;
     if (st.state === "unavailable" || st.state === "unknown") continue;
-    if (!Number.isFinite(Number(at.latitude)) || !Number.isFinite(Number(at.longitude))) continue;
     if (at.latitude === null || at.longitude === null) continue;
-    if (wanted.has(String(at.trip_id))) found.push(entityId);
+    if (!Number.isFinite(Number(at.latitude)) || !Number.isFinite(Number(at.longitude))) continue;
+    if (gtfsTripIndex(tripIds, at.trip_id) >= 0) found.push(entityId);
   }
   return found.sort();
 }
@@ -257,9 +273,12 @@ if (typeof customElements !== "undefined" && typeof HTMLElement !== "undefined")
       const origin = cfg.origin_name || gtfsCleanName(a.origin_station_stop_name);
       const dest = cfg.destination_name || gtfsCleanName(a.destination_station_stop_name);
       const title = cfg.title ?? (a.route_route_short_name ? `${a.route_route_short_name}` : "");
+      const trips = Array.isArray(a.next_departures_trips) ? a.next_departures_trips : [];
       const onMap = new Set(cfg.show_vehicle_marker
-        ? gtfsFindVehicleEntities(hass.states, a.next_departures_trips)
-          .map((e) => String(hass.states[e].attributes.trip_id))
+        ? gtfsFindVehicleEntities(hass.states, trips)
+          .map((e) => trips[gtfsTripIndex(trips, hass.states[e].attributes.trip_id)])
+          .filter((t) => t !== undefined)
+          .map(String)
         : []);
 
       const body = rows.length === 0

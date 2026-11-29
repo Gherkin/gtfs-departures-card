@@ -128,6 +128,21 @@ test("finds positioned vehicle entities for the given trips", () => {
   assert.deepEqual(gtfsFindVehicleEntities(states, undefined), []);
 });
 
+test("matches trip_id that Home Assistant turned into a (rounded) number", () => {
+  // Real case: a template sensor's trip_id "33010100242766337" arrives as a
+  // JS number, which rounds to 33010100242766336.
+  const rounded = Number("33010100242766337");
+  assert.notEqual(String(rounded), "33010100242766337");
+  const states = {
+    "sensor.buss_6_1": { state: "6 → X", attributes: { trip_id: rounded, latitude: 59.85, longitude: 17.6 } },
+  };
+  assert.deepEqual(gtfsFindVehicleEntities(states, ATTRS.next_departures_trips), ["sensor.buss_6_1"]);
+  assert.equal(gtfsTripIndex(ATTRS.next_departures_trips, rounded), 0);
+  assert.equal(gtfsTripIndex(ATTRS.next_departures_trips, "33010100242766370"), 1);
+  assert.equal(gtfsTripIndex(ATTRS.next_departures_trips, "999"), -1);
+  assert.equal(gtfsTripIndex(ATTRS.next_departures_trips, null), -1);
+});
+
 test("escapes HTML in names from the feed", () => {
   assert.equal(gtfsEsc(`<img src=x onerror="a()">&'`), "&lt;img src=x onerror=&quot;a()&quot;&gt;&amp;&#39;");
 });

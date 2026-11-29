@@ -54,12 +54,19 @@ entity: sensor.hall_gtfs_work_bus_route_work_bus_route
 | Option | Default | Description |
 |---|---|---|
 | `entity` | required | gtfs2 route sensor (used to find the vehicles) |
+| `fit` | `next` | What to frame: `next` = home + the bus serving the soonest departure, `all` = home + all buses, `none` = leave the view alone |
+| `min_zoom` / `max_zoom` | `11` / `16` | Limits for the fitted zoom. The view uses the closest zoom that fits, within these limits |
+| `show_home` | `true` | Show `zone.home` and include your home location (from HA's settings) in the fit |
 | `vehicles` | auto | Explicit list of vehicle entities instead of matching by `trip_id` |
-| `extra_entities` | `[]` | More entities to show, e.g. `zone.home` |
+| `extra_entities` | `[]` | More entities to show (not part of the fit) |
+| `stale_after` | `300` | Seconds after which realtime data is ignored when picking the "next" bus |
 | `title` | none | Card title |
 | `aspect_ratio` | `16:9` | Passed to the built-in map card |
-| `default_zoom` | `14` | Passed to the built-in map card |
 | `theme_mode` | HA default | `auto`, `light` or `dark` |
+
+All matching buses are shown; `fit` only decides the framing. The view is re-fitted when the framed positions change, not on every update, so you can pan and zoom between bus updates.
+
+Setting the exact view uses the Leaflet map inside Home Assistant's built-in map card (an internal detail). If a future Home Assistant version changes that, the card falls back to the built-in fit of all its entities, capped at `max_zoom`.
 
 The map pins are labelled by the built-in map card with the initials of each entity's name, so names like "Linje 6 A" give `L6A`.
 

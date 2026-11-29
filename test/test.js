@@ -143,6 +143,42 @@ test("matches trip_id that Home Assistant turned into a (rounded) number", () =>
   assert.equal(gtfsTripIndex(ATTRS.next_departures_trips, null), -1);
 });
 
+test("next vehicle is the one serving the soonest departure with a position", () => {
+  const states = {
+    // bus on the 2nd trip, listed first alphabetically
+    "sensor.a_bus": { state: "x", attributes: { trip_id: "33010100242766370", latitude: 59.80, longitude: 17.60 } },
+    // bus on the 1st trip, trip_id rounded to a number by HA
+    "sensor.b_bus": { state: "x", attributes: { trip_id: Number("33010100242766337"), latitude: 59.85, longitude: 17.60 } },
+  };
+  assert.equal(gtfsNextVehicle(states, ATTRS, NOW), "sensor.b_bus");
+  // first trip has no bus -> the next one that does
+  delete states["sensor.b_bus"];
+  assert.equal(gtfsNextVehicle(states, ATTRS, NOW), "sensor.a_bus");
+  assert.equal(gtfsNextVehicle({}, ATTRS, NOW), null);
+  assert.equal(gtfsNextVehicle(states, undefined, NOW), null);
+});
+
+test("fit view: closest integer zoom that fits, centered between the points", () => {
+  const stop = [59.859825, 17.6468];
+  const bus = [59.85073, 17.59783]; // ~2.8 km west
+  const v = gtfsFitView([stop, bus], 600, 340, 11, 16);
+  // x span 1.360e-4 world widths over 520 px -> log2 = 13.87; y span gives 14.30
+  assert.equal(v.zoom, 13);
+  assert.ok(Math.abs(v.center[1] - (stop[1] + bus[1]) / 2) < 1e-9);
+  assert.ok(Math.abs(v.center[0] - (stop[0] + bus[0]) / 2) < 1e-3);
+});
+
+test("fit view: clamps to min/max zoom and handles a single point", () => {
+  const stop = [59.859825, 17.6468];
+  const bus = [59.85073, 17.59783];
+  assert.equal(gtfsFitView([stop, bus], 600, 340, 11, 12).zoom, 12);
+  assert.equal(gtfsFitView([stop, bus], 600, 340, 14, 16).zoom, 14);
+  assert.equal(gtfsFitView([stop], 600, 340, 11, 16).zoom, 16);
+  assert.equal(gtfsFitView([stop, [59.0, 14.0]], 600, 340, 11, 16).zoom, 11); // far away -> min
+  assert.equal(gtfsFitView([], 600, 340, 11, 16), null);
+  assert.equal(gtfsFitView([[NaN, 1]], 600, 340, 11, 16), null);
+});
+
 test("escapes HTML in names from the feed", () => {
   assert.equal(gtfsEsc(`<img src=x onerror="a()">&'`), "&lt;img src=x onerror=&quot;a()&quot;&gt;&amp;&#39;");
 });

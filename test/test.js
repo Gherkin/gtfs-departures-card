@@ -231,6 +231,14 @@ test("aspect ratio to height", () => {
   assert.equal(gtfsAspectHeight(1600, "nonsense"), 900);
 });
 
+test("upcoming trips leave out buses that have already departed", () => {
+  // 19:20: the first trip (19:09 live, 19:10 timetable) has left.
+  const trips = gtfsUpcomingTrips(ATTRS, T("2026-11-29T19:20:00+00:00"), {});
+  assert.deepEqual(trips, ATTRS.next_departures_trips.slice(1));
+  assert.deepEqual(gtfsUpcomingTrips(ATTRS, NOW, {}), ATTRS.next_departures_trips);
+  assert.deepEqual(gtfsUpcomingTrips({}, NOW, {}), []);
+});
+
 test("escapes HTML in names from the feed", () => {
   assert.equal(gtfsEsc(`<img src=x onerror="a()">&'`), "&lt;img src=x onerror=&quot;a()&quot;&gt;&amp;&#39;");
 });

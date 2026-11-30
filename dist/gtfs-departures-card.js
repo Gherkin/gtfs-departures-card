@@ -10,7 +10,7 @@
  * License: MIT
  */
 
-const GTFS_BUS_CARDS_VERSION = "0.3.0";
+const GTFS_BUS_CARDS_VERSION = "0.3.1";
 
 /* ------------------------------------------------------------------ */
 /* Pure data helpers (no DOM). Tested by test/test.js.                 */
@@ -120,6 +120,17 @@ function gtfsTripIndex(tripIds, tripId) {
   }
   const s = String(tripId);
   return tripIds.findIndex((t) => String(t) === s);
+}
+
+/**
+ * Trip IDs of the departures that have not left the origin stop yet (live
+ * time when fresh, timetable otherwise), soonest first.
+ */
+function gtfsUpcomingTrips(attrs, nowMs, opts = {}) {
+  const trips = Array.isArray(attrs?.next_departures_trips) ? attrs.next_departures_trips : [];
+  return gtfsBuildDepartures(attrs, nowMs, { ...opts, maxRows: trips.length || 50 })
+    .map((r) => r.tripId)
+    .filter((t) => t !== null);
 }
 
 /** Entities with a position whose trip_id is one of the given trips. */
@@ -544,7 +555,9 @@ if (typeof customElements !== "undefined" && typeof HTMLElement !== "undefined")
             && Number.isFinite(Number(s.attributes?.longitude));
         });
       }
-      const trips = hass.states[cfg.entity]?.attributes?.next_departures_trips;
+      // Only buses that have not left the origin stop yet, like the list.
+      const trips = gtfsUpcomingTrips(hass.states[cfg.entity]?.attributes, Date.now(),
+        { staleAfterSeconds: cfg.stale_after });
       return gtfsFindVehicleEntities(hass.states, trips);
     }
 
